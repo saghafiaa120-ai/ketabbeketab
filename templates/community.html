@@ -5,25 +5,17 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
 
-    <!-- عنوان هر صفحه را تغییر بده -->
-    <title>باشگاه خوانندگان | کتاب‌به‌کتاب</title>
+    <title>باشگاه خوانندگان · گفت‌وگو | کتاب‌به‌کتاب</title>
+    <meta name="description" content="گفت‌وگو با صاحبان کتاب و امانت‌گیرنده‌ها در باشگاه خوانندگان کتاب‌به‌کتاب.">
 
-    <!-- توضیحات هر صفحه را تغییر بده -->
-    <meta name="description" content="باشگاه خوانندگان کتاب‌به‌کتاب به‌زودی ارائه می‌شود.">
-
-  <link rel="icon" href="{{ url_for('static', filename='images/logo.png') }}">
-
-  <link rel="stylesheet" href="{{ url_for('static', filename='css/community.css') }}">
+    <link rel="icon" href="{{ url_for('static', filename='images/logo.png') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/community.css') }}">
 </head>
 
 <body>
 
-    <!-- =====================================================
-         HEADER
-    ===================================================== -->
     <header class="site-header">
         <div class="nav">
-            <!-- Logo -->
             <a href="{{ url_for('serve_static_file', filename='index.html') }}">
                 <div class="brand">
                     <img src="{{ url_for('static', filename='images/logo.png') }}" alt="لوگوی کتاب‌به‌کتاب" style="width: 70px;">
@@ -31,16 +23,14 @@
                 </div>
             </a>
 
-            <!-- Navigation -->
             <nav class="nav-links" id="primary-navigation">
                 <a href="{{ url_for('serve_static_file', filename='books.html') }}">کتاب‌ها</a>
                 <a href="{{ url_for('serve_static_file', filename='process.html') }}">روند کار</a>
-                <a href="{{ url_for('serve_static_file', filename='community.html') }}">باشگاه خوانندگان</a>
+                <a href="{{ url_for('serve_static_file', filename='community.html') }}" class="is-current">باشگاه خوانندگان</a>
                 <a href="{{ url_for('serve_static_file', filename='about.html') }}">درباره‌ی ما</a>
                 <a href="{{ url_for('serve_static_file', filename='contact.html') }}">ارتباط با ما</a>
             </nav>
 
-            <!-- Actions -->
             <div class="nav-actions">
                 <a href="{{ url_for('serve_static_file', filename='login.html') }}" class="btn-login">ورود</a>
                 <a href="{{ url_for('serve_static_file', filename='upload.html') }}" class="nav-cta">
@@ -51,48 +41,152 @@
                 </a>
             </div>
 
-            <!-- Mobile Menu -->
             <button class="menu-btn" type="button" aria-label="باز کردن منو" aria-controls="primary-navigation" aria-expanded="false">
                 ☰
             </button>
         </div>
     </header>
 
-    <!-- =====================================================
-         MAIN CONTENT
-         محتوای هر صفحه را اینجا قرار بده
-    ===================================================== -->
     <main>
         <section class="page-header">
-                <img src="{{ url_for('static', filename='images/community.png') }}" style="width: 100%;height: 100%; object-fit: cover;">
+            <div class="wrap">
+                <h1>باشگاه خوانندگان</h1>
+                <p>گفت‌وگوی امانت‌گیرنده و صاحب کتاب، یک‌جا و در دسترس</p>
+            </div>
         </section>
 
-        <!-- محتوای اصلی: پیام «به‌زودی ارائه می‌شود» -->
         <section class="page-content">
             <div class="wrap">
-                <div class="coming-soon reveal">
-                    <div class="icon">
-                        <svg width="34" height="34" viewBox="0 0 24 24" fill="none"><circle cx="9" cy="8" r="3" stroke="currentColor" stroke-width="2"/><circle cx="17" cy="9" r="2.4" stroke="currentColor" stroke-width="2"/><path d="M3 20c0-3.3 2.7-6 6-6s6 2.7 6 6" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M15 14.5c2.3.4 4 2.3 4 4.6" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+                <div class="club-heading reveal">
+                    <div>
+                        <h2>باشگاه خوانندگان</h2>
+                        <p>اینجا هم گفت‌وگوی خصوصی امانتت را داری، هم می‌توانی در باشگاه عمومی از بقیهٔ خواننده‌ها سؤال بپرسی.</p>
                     </div>
-                    <span class="eyebrow">به‌زودی</span>
-                    <h2>باشگاه خوانندگان به‌زودی ارائه می‌شود</h2>
-                    <p>داریم روی این بخش کار می‌کنیم تا بتوانی با دوستانت گروه مطالعه بسازی، کتاب پیشنهاد بدهی و پیشرفت مطالعه‌تان را با هم دنبال کنید. فعلاً می‌توانی از بخش کتاب‌ها دیدن کنی.</p>
+                    <span class="club-chip" id="club-chip">
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true">
+                            <path d="M4 6h16v10H9l-5 4V6Z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/>
+                        </svg>
+                        <span id="unread-total">۰ پیام خوانده‌نشده</span>
+                    </span>
+                </div>
+
+                <div class="club-tabs" id="club-tabs" role="tablist" aria-label="بخش‌های باشگاه" hidden>
+                    <button type="button" class="club-tab is-active" data-panel="loans" role="tab" aria-selected="true" aria-controls="panel-loans">
+                        گفت‌وگوهای امانت
+                        <span class="club-tab-count" id="loans-tab-count" hidden></span>
+                    </button>
+                    <button type="button" class="club-tab" data-panel="lounge" role="tab" aria-selected="false" aria-controls="panel-lounge">
+                        باشگاه عمومی
+                    </button>
+                </div>
+
+                <div class="club-empty" id="club-guest" hidden>
+                    <div class="club-empty-icon">
+                        <svg width="34" height="34" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="9" r="3.2" stroke="currentColor" stroke-width="2"/><path d="M5 20c0-3.5 3.1-6 7-6s7 2.5 7 6" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+                    </div>
+                    <h3>برای گفت‌وگو اول وارد حسابت شو</h3>
+                    <p>گفت‌وگوهای امانت مخصوص خودت است و باشگاه عمومی هم برای اعضاست؛ با ورود، هر دو را همین‌جا می‌بینی.</p>
                     <div class="actions">
-                        <a href="{{ url_for('serve_static_file', filename='books.html') }}" class="btn btn-primary">مشاهده‌ی کتاب‌ها</a>
-                        <a href="{{ url_for('serve_static_file', filename='index.html') }}" class="btn btn-outline">بازگشت به صفحه‌ی اصلی</a>
+                        <a href="{{ url_for('serve_static_file', filename='login.html') }}" class="btn btn-primary">ورود به حساب</a>
+                        <a href="{{ url_for('serve_static_file', filename='register.html') }}" class="btn btn-outline">ثبت‌نام رایگان</a>
                     </div>
+                </div>
+
+                <div class="club-panel" id="panel-loans">
+                    <div class="club-states" id="club-states">
+                        <div class="club-empty" id="club-no-chats" hidden>
+                            <div class="club-empty-icon">
+                                <svg width="34" height="34" viewBox="0 0 24 24" fill="none"><path d="M4 6h16v10H9l-5 4V6Z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="M8 11h8M8 14h5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>
+                            </div>
+                            <h3>هنوز گفت‌وگویی نداری</h3>
+                            <p>وقتی درخواست امانتت تأیید شود، گفت‌وگوی خصوصی‌ات با صاحب کتاب همین‌جا ظاهر می‌شود. تا آن موقع، در باشگاه عمومی گپ بزن.</p>
+                            <div class="actions">
+                                <a href="{{ url_for('serve_static_file', filename='books.html') }}" class="btn btn-primary">دیدن کتاب‌ها</a>
+                                <button type="button" class="btn btn-outline" data-goto-panel="lounge">رفتن به باشگاه عمومی</button>
+                            </div>
+                        </div>
+
+                        <div class="club-loading" id="club-loading">
+                            <p>در حال بارگذاری گفت‌وگوها…</p>
+                        </div>
+                    </div>
+
+                    <div class="club-layout" id="club-layout" hidden>
+                        <aside class="chat-list" id="chat-list" aria-label="گفت‌وگوها"></aside>
+
+                        <section class="chat-window" id="chat-window">
+                            <header class="chat-head" id="chat-head">
+                                <div class="chat-head-info">
+                                    <h3 id="chat-peer-name">یک گفت‌وگو را انتخاب کن</h3>
+                                    <p class="chat-sub" id="chat-peer-meta">—</p>
+                                </div>
+                            </header>
+
+                            <div class="chat-body" id="chat-body">
+                                <p class="chat-placeholder">از فهرست سمت راست یک گفت‌وگو انتخاب کن.</p>
+                            </div>
+
+                            <form class="chat-form" id="chat-form" hidden>
+                                <label for="chat-input" class="sr-only">پیام شما</label>
+                                <textarea
+                                    id="chat-input"
+                                    class="chat-input"
+                                    rows="2"
+                                    maxlength="1000"
+                                    placeholder="پیام‌ات را بنویس…  (Enter بفرست، Shift+Enter خط تازه)"
+                                ></textarea>
+                                <button type="submit" class="chat-send" id="chat-send">
+                                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none"><path d="M4 12l16-8-6 16-2-6-8-2Z" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>
+                                    <span>ارسال</span>
+                                </button>
+                            </form>
+
+                            <p class="chat-hint" id="chat-hint" hidden>این گفت‌وگو مخصوص همین امانت است؛ با بازگشت کتاب پیام‌ها حذف می‌شوند.</p>
+                            <p class="chat-lock" id="chat-lock" hidden></p>
+                        </section>
+                    </div>
+                </div>
+
+                <div class="club-panel" id="panel-lounge" hidden>
+                    <section class="lounge" aria-label="باشگاه عمومی">
+                        <header class="lounge-head">
+                            <div class="lounge-head-info">
+                                <h3>باشگاه عمومی</h3>
+                                <p>سؤالت را بپرس، به بقیه جواب بده و از تجربهٔ خواننده‌های دیگر استفاده کن.</p>
+                            </div>
+                            <span class="lounge-count" id="lounge-count">—</span>
+                        </header>
+
+                        <div class="chat-body" id="lounge-body">
+                            <p class="chat-placeholder">در حال بارگذاری باشگاه…</p>
+                        </div>
+
+                        <form class="chat-form" id="lounge-form">
+                            <label for="lounge-input" class="sr-only">پیام شما در باشگاه عمومی</label>
+                            <textarea
+                                id="lounge-input"
+                                class="chat-input"
+                                rows="2"
+                                maxlength="1000"
+                                placeholder="سؤالت را بپرس یا به دیگری جواب بده…  (Enter بفرست، Shift+Enter خط تازه)"
+                            ></textarea>
+                            <button type="submit" class="chat-send" id="lounge-send">
+                                <svg width="16" height="16" viewBox="0 0 24 24" fill="none"><path d="M4 12l16-8-6 16-2-6-8-2Z" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>
+                                <span>ارسال</span>
+                            </button>
+                        </form>
+
+                        <p class="chat-hint">پیام‌ها برای همهٔ اعضا دیده می‌شوند؛ شماره و آدرس دقیقت را اینجا نگذار.</p>
+                    </section>
                 </div>
             </div>
         </section>
+
     </main>
 
-    <!-- =====================================================
-         FOOTER
-    ===================================================== -->
     <footer>
         <div class="wrap">
             <div class="footer-top">
-                <!-- Brand -->
                 <div class="footer-brand">
                     <div class="brand">
                         <img src="{{ url_for('static', filename='images/logo.png') }}" alt="لوگوی کتاب‌به‌کتاب" style="width: 60px;">
@@ -100,7 +194,6 @@
                     </div>
                 </div>
 
-                <!-- Quick Access -->
                 <div>
                     <h5>دسترسی سریع</h5>
                     <ul>
@@ -109,7 +202,6 @@
                     </ul>
                 </div>
 
-                <!-- Support -->
                 <div>
                     <h5>پشتیبانی</h5>
                     <ul>
@@ -125,11 +217,8 @@
         </div>
     </footer>
 
-    <!-- =====================================================
-         JAVASCRIPT
-    ===================================================== -->
-        <script src="{{ url_for('static', filename='js/notifications.js') }}" defer></script>
-<script src="{{ url_for('static', filename='js/community.js') }}" defer></script>
+    <script src="{{ url_for('static', filename='js/notifications.js') }}" defer></script>
+    <script src="{{ url_for('static', filename='js/community.js') }}" defer></script>
 
 </body>
 </html>

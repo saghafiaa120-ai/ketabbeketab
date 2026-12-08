@@ -111,3 +111,37 @@ CREATE TABLE IF NOT EXISTS reviews (
     FOREIGN KEY (request_id) REFERENCES book_requests(id) ON DELETE SET NULL,
     INDEX idx_reviews_book (book_id, created_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ---------- گفت‌وگوی امانت (آنلاین مستقیم امانت‌گیرنده و صاحب کتاب) ----------
+-- هر گفت‌وگو به یک درخواست (یعنی یک امانت) گره خورده است؛ این طرح عمداً
+-- مکالمهٔ خصوصی جدا از درخواست وجود نمی‌دهد تا داده‌های یک امانت یک‌جا بمانند.
+-- هنگام بازگشت کتاب، همین جدول را پاک می‌کنیم؛ اعلان‌های منتظر در تب چت
+-- نیز با پاک شدن پیام‌ها از بین می‌روند.
+CREATE TABLE IF NOT EXISTS lending_chats (
+    id              INT AUTO_INCREMENT PRIMARY KEY,
+    request_id      INT NOT NULL,
+    requester_id    INT NOT NULL,
+    owner_id        INT NOT NULL,
+    sender_id       INT NOT NULL,
+    message         VARCHAR(1000) NOT NULL,
+    read_at         DATETIME NULL,                 -- تاریخ خوانده شدن پیام توسط طرف مقابل
+    created_at      TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (request_id) REFERENCES book_requests(id) ON DELETE CASCADE,
+    FOREIGN KEY (requester_id) REFERENCES users(id) ON DELETE CASCADE,
+    FOREIGN KEY (owner_id) REFERENCES users(id) ON DELETE CASCADE,
+    FOREIGN KEY (sender_id) REFERENCES users(id) ON DELETE CASCADE,
+    INDEX idx_chats_request_created (request_id, created_at),
+    INDEX idx_chats_unread (request_id, sender_id, read_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- ---------- باشگاه عمومی (گفت‌وگوی همهٔ کاربران) ----------
+-- یک اتاق مشترک برای همه؛ هر کاربر می‌تواند سؤال بپرسد و به بقیه جواب بدهد.
+-- پیام‌ها عمومی‌اند (برخلاف lending_chats که خصوصی و وابسته به یک امانت است).
+CREATE TABLE IF NOT EXISTS community_messages (
+    id          INT AUTO_INCREMENT PRIMARY KEY,
+    user_id     INT NOT NULL,
+    message     VARCHAR(1000) NOT NULL,
+    created_at  TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+    INDEX idx_community_created (created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;

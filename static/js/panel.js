@@ -466,9 +466,21 @@
         row.appendChild(info);
 
         const actions = req.actions || [];
-        if (actions.length) {
+        if (actions.length || req.canChat) {
             const actionBox = document.createElement('div');
             actionBox.className = 'request-actions';
+
+            if (req.canChat) {
+                const chatBtn = document.createElement('button');
+                chatBtn.type = 'button';
+                chatBtn.className = 'chat-btn';
+                chatBtn.innerHTML =
+                    '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true">' +
+                    '<path d="M4 6h16v10H9l-5 4V6Z" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>' +
+                    '<span>گفت‌وگو</span>';
+                chatBtn.addEventListener('click', () => openChatModal(req));
+                actionBox.appendChild(chatBtn);
+            }
 
             actions.forEach((action) => {
                 const button = document.createElement('button');
@@ -852,6 +864,313 @@
         await api('/api/logout', { method: 'POST' });
         location.replace('login.html');
     });
+
+    /* ---------- گفت‌وگوی امانت (مودال) ----------
+       همان API صفحهٔ باشگاه خوانندگان؛ فقط نمایشش سبک‌تر است تا کاربر
+       برای هماهنگی تحویل از پنل بیرون نرود. */
+    const chatState = { overlay: null, requestId: null, timer: null, sending: false, signature: '' };
+
+    function faClock(iso) {
+        if (!iso) return '';
+        const date = new Date(iso);
+        if (Number.isNaN(date.getTime())) return '';
+        try {
+            return toFa(new Intl.DateTimeFormat('fa-IR', { hour: '2-digit', minute: '2-digit' }).format(date));
+        } catch (error) {
+            return '';
+        }
+    }
+
+    function buildChatModal() {
+        if (chatState.overlay) return chatState.overlay;
+
+        const overlay = document.createElement('div');
+        overlay.className = 'chat-overlay';
+        overlay.hidden = true;
+
+        const modal = document.createElement('div');
+        modal.className = 'chat-modal';
+        modal.setAttribute('role', 'dialog');
+        modal.setAttribute('aria-modal', 'true');
+        modal.setAttribute('aria-labelledby', 'panel-chat-title');
+
+        const head = document.createElement('header');
+        head.className = 'chat-head';
+
+        const headInfo = document.createElement('div');
+        const title = document.createElement('h2');
+        title.id = 'panel-chat-title';
+        title.textContent = 'گفت‌وگو';
+        const sub = document.createElement('p');
+        sub.className = 'chat-sub';
+        sub.textContent = '—';
+        headInfo.append(title, sub);
+
+        const headActions = document.createElement('div');
+        headActions.style.display = 'flex';
+        headActions.style.alignItems = 'center';
+        headActions.style.gap = '2px';
+
+        const openLink = document.createElement('a');
+        openLink.className = 'chat-close';
+        openLink.href = '/community.html';
+        openLink.title = 'باز کردن در باشگاه خوانندگان';
+        openLink.setAttribute('aria-label', 'باز کردن در باشگاه خوانندگان');
+        openLink.innerHTML =
+            '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">' +
+            '<path d="M14 4h6v6M20 4l-8 8M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+
+        const closeBtn = document.createElement('button');
+        closeBtn.type = 'button';
+        closeBtn.className = 'chat-close';
+        closeBtn.setAttribute('aria-label', 'بستن گفت‌وگو');
+        closeBtn.innerHTML =
+            '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" aria-hidden="true">' +
+            '<path d="M6 6l12 12M18 6L6 18" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>';
+        closeBtn.addEventListener('click', closeChatModal);
+
+        headActions.append(openLink, closeBtn);
+        head.append(headInfo, headActions);
+
+        const body = document.createElement('div');
+        body.className = 'chat-body';
+
+        const form = document.createElement('form');
+        form.className = 'chat-form';
+
+        const label = document.createElement('label');
+        label.className = 'sr-only';
+        label.setAttribute('for', 'panel-chat-input');
+        label.textContent = 'پیام شما';
+
+        const input = document.createElement('textarea');
+        input.id = 'panel-chat-input';
+        input.className = 'chat-input';
+        input.rows = 2;
+        input.maxLength = 1000;
+        input.placeholder = 'پیام‌ات را بنویس… (Enter بفرست، Shift+Enter خط تازه)';
+
+        const send = document.createElement('button');
+        send.type = 'submit';
+        send.className = 'chat-send';
+        send.innerHTML =
+            '<svg width="15" height="15" viewBox="0 0 24 24" fill="none" aria-hidden="true">' +
+            '<path d="M4 12l16-8-6 16-2-6-8-2Z" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>' +
+            '<span>ارسال</span>';
+
+        form.append(label, input, send);
+
+        const hint = document.createElement('p');
+        hint.className = 'chat-hint';
+        hint.textContent = 'این گفت‌وگو مخصوص همین امانت است؛ با بازگشت کتاب پیام‌ها حذف می‌شوند.';
+
+        modal.append(head, body, form, hint);
+        overlay.appendChild(modal);
+        document.body.appendChild(overlay);
+
+        overlay.addEventListener('click', (event) => {
+            if (event.target === overlay) closeChatModal();
+        });
+
+        document.addEventListener('keydown', (event) => {
+            if (event.key === 'Escape' && chatState.overlay && !chatState.overlay.hidden) {
+                closeChatModal();
+            }
+        });
+
+        input.addEventListener('keydown', (event) => {
+            if (event.key === 'Enter' && !event.shiftKey) {
+                event.preventDefault();
+                form.requestSubmit();
+            }
+        });
+
+        form.addEventListener('submit', (event) => {
+            event.preventDefault();
+            const text = input.value;
+            if (!text.trim()) return;
+            input.value = '';
+            sendChatMessage(text);
+        });
+
+        chatState.overlay = overlay;
+        chatState.parts = { title, sub, body, form, input, send, hint, openLink };
+        return overlay;
+    }
+
+    function closeChatModal() {
+        if (!chatState.overlay) return;
+        chatState.overlay.hidden = true;
+        chatState.requestId = null;
+        chatState.signature = '';
+        if (chatState.timer) {
+            clearInterval(chatState.timer);
+            chatState.timer = null;
+        }
+        document.body.style.overflow = '';
+    }
+
+    function renderChatBody(payload) {
+        const { body } = chatState.parts;
+        body.textContent = '';
+
+        if (!payload.messages.length) {
+            const empty = document.createElement('p');
+            empty.className = 'chat-empty';
+            empty.textContent = payload.canSend
+                ? 'هنوز پیامی نیست؛ برای هماهنگی تحویل اولین پیام را بنویس.'
+                : 'پیامی در این گفت‌وگو ثبت نشده است.';
+            body.appendChild(empty);
+            return;
+        }
+
+        payload.messages.forEach((message) => {
+            const bubble = document.createElement('div');
+            bubble.className = 'chat-bubble ' + (message.isMine ? 'mine' : 'theirs');
+            if (message.pending) bubble.style.opacity = '.6';
+            if (message.failed) bubble.style.opacity = '.7';
+
+            if (!message.isMine) {
+                const sender = document.createElement('div');
+                sender.className = 'sender';
+                sender.textContent = message.senderName || payload.peerName || '';
+                bubble.appendChild(sender);
+            }
+
+            const text = document.createElement('div');
+            text.textContent = message.message;
+            bubble.appendChild(text);
+
+            const time = document.createElement('div');
+            time.className = 'time';
+            time.textContent = message.failed ? 'ارسال نشد' : faClock(message.createdAt);
+            bubble.appendChild(time);
+
+            body.appendChild(bubble);
+        });
+
+        body.scrollTop = body.scrollHeight;
+    }
+
+    async function loadChat(requestId, silent = false) {
+        const result = await api(`/api/requests/${requestId}/chat`);
+        if (chatState.requestId !== requestId) return;
+        if (!result.ok) {
+            if (!silent) {
+                toast(result.data.error || 'دریافت گفت‌وگو انجام نشد.', true);
+                closeChatModal();
+            } else if (result.status === 403) {
+                closeChatModal();
+                await loadRequests();
+                await loadLoans();
+            }
+            return;
+        }
+
+        const payload = result.data;
+        const { title, sub, form, hint, openLink } = chatState.parts;
+        title.textContent = payload.bookTitle || 'گفت‌وگو';
+        sub.textContent = `${payload.peerName || 'کاربر'} · ${payload.statusLabel || ''}`;
+        openLink.href = `/community.html?request=${requestId}`;
+
+        form.hidden = !payload.canSend;
+        hint.textContent = payload.canSend
+            ? 'این گفت‌وگو مخصوص همین امانت است؛ با بازگشت کتاب پیام‌ها حذف می‌شوند.'
+            : 'این گفت‌وگو بسته شده است؛ امکان ارسال پیام نیست.';
+
+        const signature = payload.messages.map((message) => message.id).join(',');
+        if (signature !== chatState.signature || !silent) {
+            chatState.signature = signature;
+            renderChatBody(payload);
+        }
+        chatState.payload = payload;
+    }
+
+    async function sendChatMessage(text) {
+        const requestId = chatState.requestId;
+        if (!requestId || chatState.sending || !chatState.payload) return;
+        const trimmed = text.trim().slice(0, 1000);
+        if (!trimmed) return;
+
+        chatState.sending = true;
+        const { send, input } = chatState.parts;
+        send.disabled = true;
+
+        const pending = {
+            id: 'tmp-' + Date.now(),
+            message: trimmed,
+            isMine: true,
+            pending: true,
+            createdAt: new Date().toISOString(),
+        };
+        chatState.payload.messages.push(pending);
+        renderChatBody(chatState.payload);
+
+        const result = await api(`/api/requests/${requestId}/chat`, {
+            method: 'POST',
+            body: JSON.stringify({ message: trimmed }),
+        });
+
+        chatState.sending = false;
+        send.disabled = false;
+        if (chatState.requestId !== requestId) return;
+
+        const index = chatState.payload.messages.findIndex((message) => message.id === pending.id);
+        if (!result.ok) {
+            if (index >= 0) {
+                chatState.payload.messages[index] = { ...pending, pending: false, failed: true };
+                renderChatBody(chatState.payload);
+            }
+            toast(result.data.error || 'ارسال پیام انجام نشد.', true);
+            if (result.status === 403) {
+                await loadChat(requestId, true);
+                await loadRequests();
+                await loadLoans();
+            }
+            return;
+        }
+
+        if (index >= 0) {
+            chatState.payload.messages[index] = { ...result.data.message, isMine: true };
+        }
+        chatState.signature = chatState.payload.messages.map((message) => message.id).join(',');
+        renderChatBody(chatState.payload);
+        if (input) input.focus();
+    }
+
+    function openChatModal(req) {
+        buildChatModal();
+        const { title, sub, body, input, form } = chatState.parts;
+
+        chatState.requestId = req.id;
+        chatState.signature = '';
+        chatState.payload = null;
+
+        title.textContent = req.bookTitle || 'گفت‌وگو';
+        sub.textContent = req.role === 'owner'
+            ? `امانت‌گیرنده: ${req.requesterName || 'کاربر'}`
+            : `صاحب کتاب: ${req.ownerName || 'کاربر'}`;
+
+        body.textContent = '';
+        const loading = document.createElement('p');
+        loading.className = 'chat-empty';
+        loading.textContent = 'در حال بارگذاری گفت‌وگو…';
+        body.appendChild(loading);
+
+        form.hidden = true;
+        chatState.overlay.hidden = false;
+        document.body.style.overflow = 'hidden';
+
+        loadChat(req.id).then(() => {
+            if (input) input.focus();
+        });
+
+        if (chatState.timer) clearInterval(chatState.timer);
+        chatState.timer = setInterval(() => {
+            if (document.hidden || !chatState.requestId) return;
+            loadChat(chatState.requestId, true);
+        }, 6000);
+    }
 
     /* ---------- شروع ---------- */
     (async function start() {

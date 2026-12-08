@@ -78,6 +78,30 @@
         }
     }
 
+    /* ---------- نشان گفت‌وگو روی لینک «باشگاه خوانندگان» ----------
+       همان نشان صفحهٔ باشگاه است، اما این‌جا با استایل درون‌خطی ساخته می‌شود
+       تا در صفحه‌هایی که community.css را ندارند هم دیده شود. */
+    function paintChatBadge(total) {
+        const link = document.querySelector('.nav-links a[href*="community"]');
+        if (!link) return;
+
+        let badge = link.querySelector('.nav-chat-badge');
+        if (!total) {
+            if (badge) badge.remove();
+            return;
+        }
+
+        if (!badge) {
+            badge = document.createElement('span');
+            badge.className = 'nav-chat-badge';
+            badge.style.cssText = 'display:inline-block;margin-inline-start:6px;min-width:18px;' +
+                'padding:0 5px;border-radius:999px;background:#A73B2E;color:#FFF7EA;' +
+                'font-size:10.5px;font-weight:800;line-height:18px;text-align:center;vertical-align:middle;';
+            link.appendChild(badge);
+        }
+        badge.textContent = toFa(total);
+    }
+
     function build() {
         const navActions = document.querySelector('.nav-actions');
         if (!navActions || navActions.querySelector('.notif-wrap')) return null;
@@ -205,6 +229,7 @@
         if (!me || !me.loggedIn) return;
 
         paintHeaderIdentity(me);
+        paintChatBadge(me.unreadChats || 0);
 
         const ui = build();
         if (!ui) return;

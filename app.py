@@ -26,7 +26,7 @@ from functools import wraps
 from urllib.parse import unquote, urlsplit
 from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
-from flask import Flask, request, jsonify, session, send_from_directory, render_template, abort, Response
+from flask import Flask, request, jsonify, session, send_from_directory, render_template, abort, Response, redirect
 from werkzeug.security import generate_password_hash, check_password_hash
 import mysql.connector
 from mysql.connector import pooling
@@ -111,6 +111,10 @@ PAGE_TEMPLATES = {
     "panel.html",
     "admin.html",
 }
+# صفحه‌هایی که فقط برای کاربر واردشده باید سرو شوند؛ در غیر این صورت ریدایرکت به login.
+# باشگاه خوانندگان عمداً اینجا نیست: مهمان هم صفحه را می‌بیند و از همان‌جا
+# به ورود هدایت می‌شود (حالت «مهمان» در خود صفحه طراحی شده است).
+PROTECTED_PAGES = {"panel.html", "admin.html"}
 SAMPLE_BOOK_PAGE_RE = re.compile(r"^book\d+\.html$")
 GENERATED_BOOK_PAGE_RE = re.compile(r"^book_\d+\.html$")
 AMOUNT_MAX = 1_000_000_000
@@ -286,6 +290,36 @@ CREATE TABLE IF NOT EXISTS notifications (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
 """
 
+LENDING_CHATS_TABLE_SQL = """
+CREATE TABLE IF NOT EXISTS lending_chats (
+    id            INT AUTO_INCREMENT PRIMARY KEY,
+    request_id    INT NOT NULL,
+    requester_id  INT NOT NULL,
+    owner_id      INT NOT NULL,
+    sender_id     INT NOT NULL,
+    message       VARCHAR(1000) NOT NULL,
+    read_at       DATETIME NULL,
+    created_at    TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (request_id) REFERENCES book_requests(id) ON DELETE CASCADE,
+    FOREIGN KEY (requester_id) REFERENCES users(id) ON DELETE CASCADE,
+    FOREIGN KEY (owner_id) REFERENCES users(id) ON DELETE CASCADE,
+    FOREIGN KEY (sender_id) REFERENCES users(id) ON DELETE CASCADE,
+    INDEX idx_chats_request_created (request_id, created_at),
+    INDEX idx_chats_unread (request_id, sender_id, read_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+"""
+
+COMMUNITY_MESSAGES_TABLE_SQL = """
+CREATE TABLE IF NOT EXISTS community_messages (
+    id          INT AUTO_INCREMENT PRIMARY KEY,
+    user_id     INT NOT NULL,
+    message     VARCHAR(1000) NOT NULL,
+    created_at  TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+    INDEX idx_community_created (created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+"""
+
 FAVORITES_TABLE_SQL = """
 CREATE TABLE IF NOT EXISTS favorites (
     id          INT AUTO_INCREMENT PRIMARY KEY,
@@ -413,6 +447,8 @@ def ensure_schema():
             cur.execute(NOTIFICATIONS_TABLE_SQL)
             cur.execute(FAVORITES_TABLE_SQL)
             cur.execute(REVIEWS_TABLE_SQL)
+            cur.execute(LENDING_CHATS_TABLE_SQL)
+            cur.execute(COMMUNITY_MESSAGES_TABLE_SQL)
             db.commit()
     except MySQLError:
         app.logger.warning("Could not ensure database schema", exc_info=True)
@@ -926,8 +962,17 @@ def serve_book_page(filename):
 
 @app.route("/<path:filename>")
 def serve_static_file(filename):
-    """فقط صفحه‌های شناخته‌شده‌ی سایت؛ بقیه‌ی فایل‌های پروژه عمومی نیستند."""
+    """صفحه‌های شناخته‌شدهٔ سایت؛ صفحه‌های خصوصی فقط برای کاربر واردشده سرو می‌شوند."""
     if filename in PAGE_TEMPLATES:
+        if filename in PROTECTED_PAGES and not current_user_id():
+            # گارد سمت سرور: حتی اگر JS غیرفعال باشد، صفحهٔ خصوصی باز نمی‌شود.
+            return redirect("/login.html")
+        if filename == "admin.html":
+            # پنل مدیریت فقط برای مدیر؛ کاربر عادی به پنل خودش برمی‌گردد.
+            if not current_user_id():
+                return redirect("/login.html")
+            if not bool(session.get("is_admin")):
+                return redirect("/panel.html")
         return render_template(filename)
     abort(404)
 
@@ -1078,6 +1123,7 @@ def me():
         isAdmin=is_admin,
         pendingRequests=pending_requests,
         unreadNotifications=unread_notifications,
+        unreadChats=unread_chat_count(session["user_id"]),
     )
 
 
@@ -1397,6 +1443,18 @@ REQUEST_TRANSITIONS = {
 LOAN_STEPS = ["accepted", "coordinating", "delivered", "on_loan", "returned"]
 SALE_STEPS = ["accepted", "coordinating", "delivered", "completed"]
 DUE_SOON_DAYS = 3
+CHAT_MESSAGE_MAX = 1000
+CHAT_LIST_LIMIT = 200
+# باشگاه عمومی: طول پیام، تعداد پیام بار اول و سقف هر بار تازه‌سازی.
+COMMUNITY_MESSAGE_MAX = 1000
+COMMUNITY_FEED_LIMIT = 60
+COMMUNITY_FEED_MAX = 120
+# گفت‌وگو تا وقتی امانت/خرید در جریان است باز می‌ماند؛ با رسیدن به وضعیت پایانی
+# (بازگشت، تکمیل خرید، رد یا لغو) پیام‌ها پاک و ارسال بسته می‌شود.
+CHAT_OPEN_STATUSES = {
+    "sale": ("accepted", "coordinating", "delivered"),
+    "loan": ("accepted", "coordinating", "delivered", "on_loan"),
+}
 
 
 def request_role(row):
@@ -1480,6 +1538,7 @@ def request_to_dict(row):
         "actions": available_actions(row),
         "canRespond": role == "owner" and row["status"] == "pending",
         "canCancel": role == "requester" and row["status"] == "pending",
+        "canChat": chat_status(row),
     }
 
 
@@ -1495,16 +1554,20 @@ def push_notification(cur, user_id, ntype, title, body=None, link=None):
 
 
 def notify_status_change(cur, row, new_status, book_title):
-    """طرف مقابل را از تغییر وضعیت درخواست باخبر می‌کند."""
-    labels = REQUEST_STATUS_LABELS
-    requester_id, owner_id = row["requester_id"], row["owner_id"]
-    link = "/panel.html#loans"
+    """طرف مقابل را از تغییر وضعیت درخواست باخبر می‌کند.
 
+    تا وقتی گفت‌وگوی امانت باز است، لینک اعلان مستقیم به همان گفت‌وگو در
+    باشگاه خوانندگان می‌رود؛ در وضعیت‌های پایانی پیام‌های همان درخواست پاک
+    می‌شوند تا داده‌ی گفت‌وگو بعد از بسته‌شدن امانت باقی نماند.
+    """
+    requester_id, owner_id = row["requester_id"], row["owner_id"]
+    open_statuses = CHAT_OPEN_STATUSES["sale" if row.get("share_type") == "sale" else "loan"]
+    link = f"/community.html?request={row['id']}" if new_status in open_statuses else "/panel.html#loans"
     if new_status == "accepted":
         push_notification(
             cur, requester_id, "request_status",
             f"درخواست «{book_title}» تأیید شد",
-            "صاحب کتاب درخواستت را پذیرفت. برای هماهنگی تحویل به پنل سر بزن.", link,
+            "صاحب کتاب درخواستت را پذیرفت. برای هماهنگی تحویل در باشگاه خوانندگان گفت‌وگو کن.", link,
         )
     elif new_status == "rejected":
         push_notification(
@@ -1543,6 +1606,168 @@ def notify_status_change(cur, row, new_status, book_title):
             f"خرید «{book_title}» تکمیل شد",
             "خریدار دریافت کتاب را تأیید کرد.", link,
         )
+
+    if new_status in {"returned", "completed", "rejected", "cancelled"}:
+        clear_lending_chat(cur, row["id"])
+
+
+def clear_lending_chat(cur, request_id):
+    """گفت‌وگوی یک امانت/خرید را پاک می‌کند (بدون commit).
+
+    فقط پیام‌های همین درخواست حذف می‌شوند. اگر جدول روی نصب قدیمی ساخته
+    نشده باشد، جریان اصلی (تغییر وضعیت درخواست) نباید بشکند.
+    """
+    try:
+        cur.execute("DELETE FROM lending_chats WHERE request_id = %s", (request_id,))
+    except MySQLError:
+        app.logger.warning("Could not clear lending chat for request %s", request_id, exc_info=True)
+
+
+def chat_role(row, allow_admin=False):
+    """نقش کاربر فعلی در گفت‌وگوی این درخواست: owner | requester | admin | None."""
+    user_id = current_user_id()
+    if not user_id:
+        return None
+    if allow_admin and bool(session.get("is_admin")):
+        return "admin"
+    open_statuses = CHAT_OPEN_STATUSES["sale" if row.get("share_type") == "sale" else "loan"]
+    if row["status"] not in open_statuses:
+        return None
+    if row["owner_id"] == user_id:
+        return "owner"
+    if row["requester_id"] == user_id:
+        return "requester"
+    return None
+
+
+def chat_status(row):
+    """آیا گفت‌وگوی این درخواست هنوز باز است (برای دکمه‌ی پنل)."""
+    return chat_role(row) in {"owner", "requester"}
+
+
+def chat_cover_url(cover):
+    return f"/covers/{cover}" if cover else None
+
+
+def mark_lending_chat_read(cur, request_id, reader_id):
+    """پیام‌های طرف مقابل را در این گفت‌وگو خوانده‌شده علامت می‌زند (بدون commit)."""
+    cur.execute(
+        """UPDATE lending_chats SET read_at = NOW()
+           WHERE request_id = %s AND sender_id <> %s AND read_at IS NULL""",
+        (request_id, reader_id),
+    )
+    return cur.rowcount
+
+
+def list_lending_chats(user_id):
+    """گفت‌وگوهای فعال کاربر: امانت‌هایی که کاربر در آن‌ها طرف است و هنوز بازند."""
+    with db_cursor(dictionary=True) as (_db, cur):
+        cur.execute(
+            """SELECT r.id AS request_id, b.title AS book_title, b.id AS book_id,
+                      b.cover AS cover,
+                      r.status, r.share_type, r.requester_id, r.owner_id,
+                      requester.name AS requester_name,
+                      owner.name AS owner_name,
+                      c.message AS last_message,
+                      c.created_at AS last_at,
+                      c.sender_id AS last_sender,
+                      (SELECT COUNT(*) FROM lending_chats c2
+                       WHERE c2.request_id = r.id AND c2.sender_id <> %s AND c2.read_at IS NULL) AS unread
+               FROM book_requests r
+               JOIN books b ON b.id = r.book_id
+               JOIN users requester ON requester.id = r.requester_id
+               JOIN users owner ON owner.id = r.owner_id
+               LEFT JOIN (
+                   SELECT request_id, message, created_at, sender_id,
+                          ROW_NUMBER() OVER (PARTITION BY request_id ORDER BY id DESC) AS rn
+                   FROM lending_chats
+               ) c ON c.request_id = r.id AND c.rn = 1
+               WHERE (r.requester_id = %s OR r.owner_id = %s)
+                 AND r.status IN ('accepted', 'coordinating', 'delivered', 'on_loan')
+               ORDER BY c.created_at DESC, r.updated_at DESC
+               LIMIT 100""",
+            (user_id, user_id, user_id),
+        )
+        rows = cur.fetchall()
+
+    result = []
+    for row in rows:
+        is_owner = row["owner_id"] == user_id
+        result.append({
+            "requestId": row["request_id"],
+            "bookId": row["book_id"],
+            "bookTitle": row["book_title"],
+            "coverUrl": chat_cover_url(row.get("cover")),
+            "status": row["status"],
+            "statusLabel": REQUEST_STATUS_LABELS.get(row["status"], row["status"]),
+            "role": "owner" if is_owner else "requester",
+            "peerId": row["requester_id"] if is_owner else row["owner_id"],
+            "peerName": (row["requester_name"] if is_owner else row["owner_name"]) or "کاربر",
+            "lastMessage": row.get("last_message"),
+            "lastAt": row["last_at"].isoformat() if row.get("last_at") else None,
+            "lastSenderIsMe": (row["last_sender"] == user_id) if row.get("last_sender") else None,
+            "unread": int(row.get("unread") or 0),
+        })
+    return result
+
+
+def unread_chat_count(user_id):
+    """شمار کل پیام‌های خوانده‌نشده‌ی گفت‌وگوها (برای نشان هدر و پنل)."""
+    try:
+        with db_cursor() as (_db, cur):
+            cur.execute(
+                """SELECT COUNT(*)
+                   FROM lending_chats c
+                   JOIN book_requests r ON r.id = c.request_id
+                   WHERE c.sender_id <> %s AND c.read_at IS NULL
+                     AND (r.requester_id = %s OR r.owner_id = %s)
+                     AND r.status IN ('accepted', 'coordinating', 'delivered', 'on_loan')""",
+                (user_id, user_id, user_id),
+            )
+            row = cur.fetchone()
+            return int(row[0]) if row else 0
+    except MySQLError:
+        app.logger.warning("Unread chat count failed", exc_info=True)
+        return 0
+
+
+@app.route("/api/chats", methods=["GET"])
+def list_chats():
+    """گفت‌وگوهای فعال کاربر برای صفحهٔ باشگاه خوانندگان."""
+    if not current_user_id():
+        return jsonify(error="ابتدا وارد حساب کاربری‌ات شو."), 401
+
+    try:
+        chats = list_lending_chats(current_user_id())
+    except MySQLError:
+        app.logger.exception("Chat listing failed")
+        return json_error("دریافت گفت‌وگوها انجام نشد.", 503)
+
+    return jsonify(chats=chats, unreadTotal=sum(chat["unread"] for chat in chats))
+
+
+def chat_to_dict(row, user_id=None):
+    return {
+        "id": row["id"],
+        "requestId": row["request_id"],
+        "senderId": row["sender_id"],
+        "senderName": row.get("sender_name"),
+        "message": row["message"],
+        "isRead": bool(row.get("read_at")),
+        "isMine": bool(user_id) and row["sender_id"] == user_id,
+        "createdAt": row["created_at"].isoformat() if row.get("created_at") else None,
+    }
+
+
+def push_lending_chat(cur, request_id, requester_id, owner_id, sender_id, message):
+    """یک پیامِ چت را در همان transaction ثبت می‌کند (بدون commit)."""
+    cur.execute(
+        """INSERT INTO lending_chats
+           (request_id, requester_id, owner_id, sender_id, message)
+           VALUES (%s, %s, %s, %s, %s)""",
+        (request_id, requester_id, owner_id, sender_id, message[:CHAT_MESSAGE_MAX]),
+    )
+    return cur.lastrowid
 
 
 def sync_due_notifications(user_id):
@@ -1622,6 +1847,304 @@ def list_requests():
         pendingIncoming=sum(1 for row in incoming if row["status"] == "pending"),
         pendingOutgoing=sum(1 for row in outgoing if row["status"] == "pending"),
     )
+
+
+def fetch_lending_chat(cur, request_id, user_id):
+    """آخرین پیام‌های یک گفت‌وگو به ترتیب زمانی (قدیمی → تازه)."""
+    cur.execute(
+        """SELECT c.id, c.request_id, c.requester_id, c.owner_id, c.sender_id,
+                  c.message, c.read_at, c.created_at,
+                  u.name AS sender_name
+           FROM lending_chats c
+           JOIN users u ON u.id = c.sender_id
+           WHERE c.request_id = %s
+           ORDER BY c.id DESC
+           LIMIT %s""",
+        (request_id, CHAT_LIST_LIMIT),
+    )
+    rows = cur.fetchall()
+    rows.reverse()
+    return [chat_to_dict(row, user_id) for row in rows]
+
+
+def load_lending_chat(request_id, user_id):
+    """تاریخچهٔ گفت‌وگوی یک درخواست (با اتصال تازه)."""
+    with db_cursor(dictionary=True) as (_db, cur):
+        return fetch_lending_chat(cur, request_id, user_id)
+
+
+def load_chat_request(request_id, lock=False):
+    """درخواست + کتاب + نام دو طرف، برای ساخت پاسخ گفت‌وگو."""
+    query = """SELECT r.*, b.title AS book_title, b.share_type, b.cover AS cover,
+                      requester.name AS requester_name,
+                      owner.name AS owner_name
+               FROM book_requests r
+               JOIN books b ON b.id = r.book_id
+               JOIN users requester ON requester.id = r.requester_id
+               JOIN users owner ON owner.id = r.owner_id
+               WHERE r.id=%s"""
+    if lock:
+        query += " FOR UPDATE"
+    with db_cursor(dictionary=True) as (_db, cur):
+        cur.execute(query, (request_id,))
+        return cur.fetchone()
+
+
+def chat_payload(row, role, messages):
+    """سرصفحهٔ گفت‌وگو + پیام‌ها؛ یک شکل برای صفحهٔ باشگاه و مودال پنل."""
+    user_id = current_user_id()
+    if role == "admin":
+        peer_id = None
+        peer_name = f"{row['requester_name'] or 'کاربر'} و {row['owner_name'] or 'کاربر'}"
+    else:
+        is_owner = row["owner_id"] == user_id
+        peer_id = row["requester_id"] if is_owner else row["owner_id"]
+        peer_name = row["requester_name"] if is_owner else row["owner_name"]
+
+    return {
+        "requestId": row["id"],
+        "bookId": row["book_id"],
+        "bookTitle": row["book_title"],
+        "coverUrl": chat_cover_url(row.get("cover")),
+        "status": row["status"],
+        "statusLabel": REQUEST_STATUS_LABELS.get(row["status"], row["status"]),
+        "role": role,
+        "peerId": peer_id,
+        "peerName": peer_name or "کاربر",
+        "canSend": role in {"owner", "requester"},
+        "messages": messages,
+    }
+
+
+@app.route("/api/requests/<int:request_id>/chat", methods=["GET"])
+def get_request_chat(request_id):
+    """پیام‌های یک گفت‌وگو؛ با باز شدن، پیام‌های طرف مقابل «خوانده» می‌شوند."""
+    if not current_user_id():
+        return jsonify(error="ابتدا وارد حساب کاربری‌ات شو."), 401
+
+    user_id = current_user_id()
+    try:
+        row = load_chat_request(request_id)
+        if not row:
+            return jsonify(error="درخواست پیدا نشد."), 404
+        role = chat_role(row, allow_admin=True)
+        if not role:
+            return jsonify(error="این گفت‌وگو بسته شده است."), 403
+
+        with db_cursor(dictionary=True) as (db, cur):
+            if role != "admin":
+                mark_lending_chat_read(cur, request_id, user_id)
+                db.commit()
+            messages = fetch_lending_chat(cur, request_id, user_id)
+    except MySQLError:
+        app.logger.exception("Lending chat load failed")
+        return json_error("دریافت گفت‌وگو انجام نشد.", 503)
+
+    payload = chat_payload(row, role, messages)
+    payload["isAdmin"] = bool(session.get("is_admin"))
+    return jsonify(payload)
+
+
+@app.route("/api/requests/<int:request_id>/chat", methods=["POST"])
+def post_request_chat(request_id):
+    """ارسال پیام در گفت‌وگوی یک امانت/خرید در جریان."""
+    if not current_user_id():
+        return jsonify(error="ابتدا وارد حساب کاربری‌ات شو."), 401
+    if rate_limited(request_bucket("chat", str(current_user_id())), 120, 3600):
+        return json_error("پیام‌های زیادی از سمت شما ارسال شده؛ کمی بعد دوباره تلاش کنید.", 429)
+
+    data = request.get_json(silent=True) or {}
+    text = (data.get("message") or "").strip()
+    if not text:
+        return json_error("متن پیام خالی است.")
+    if len(text) > CHAT_MESSAGE_MAX:
+        return json_error(f"پیام باید حداکثر {CHAT_MESSAGE_MAX} نویسه باشد.")
+
+    user_id = current_user_id()
+    try:
+        with db_cursor(dictionary=True) as (db, cur):
+            cur.execute(
+                """SELECT r.*, b.title AS book_title, b.share_type, b.cover AS cover,
+                          requester.name AS requester_name,
+                          owner.name AS owner_name
+                   FROM book_requests r
+                   JOIN books b ON b.id = r.book_id
+                   JOIN users requester ON requester.id = r.requester_id
+                   JOIN users owner ON owner.id = r.owner_id
+                   WHERE r.id=%s
+                   FOR UPDATE""",
+                (request_id,),
+            )
+            row = cur.fetchone()
+            if not row:
+                return jsonify(error="درخواست پیدا نشد."), 404
+            role = chat_role(row)
+            if role not in {"owner", "requester"}:
+                if chat_role(row, allow_admin=True):
+                    return jsonify(error="مدیر فقط می‌تواند گفت‌وگو را بخواند."), 403
+                return jsonify(error="این گفت‌وگو بسته شده است."), 403
+
+            message_id = push_lending_chat(
+                cur, request_id, row["requester_id"], row["owner_id"], user_id, text,
+            )
+            cur.execute(
+                "SELECT created_at FROM lending_chats WHERE id=%s", (message_id,),
+            )
+            created = cur.fetchone()
+            # پیام تازه یعنی طرف مقابل منتظر جواب است؛ پیام‌های خوانده‌شده‌ی خودم
+            # دست‌نخورده می‌مانند و فقط وضعیت گفت‌وگو برای من به‌روز می‌شود.
+            db.commit()
+    except MySQLError:
+        app.logger.exception("Lending chat post failed")
+        return json_error("ارسال پیام انجام نشد.", 503)
+
+    return jsonify(
+        success=True,
+        message={
+            "id": message_id,
+            "requestId": request_id,
+            "senderId": user_id,
+            "senderName": None,
+            "message": text,
+            "isRead": False,
+            "isMine": True,
+            "createdAt": created["created_at"].isoformat() if created and created.get("created_at") else None,
+        },
+    )
+
+
+def community_message_to_dict(row, user_id):
+    """یک پیام باشگاه عمومی؛ حذف برای نویسنده و مدیر مجاز است."""
+    return {
+        "id": row["id"],
+        "userId": row["user_id"],
+        "userName": row.get("user_name") or "کاربر",
+        "message": row["message"],
+        "createdAt": row["created_at"].isoformat() if row.get("created_at") else None,
+        "isMine": row["user_id"] == user_id,
+        "canDelete": row["user_id"] == user_id or bool(session.get("is_admin")),
+    }
+
+
+@app.route("/api/community/messages", methods=["GET"])
+def community_messages():
+    """فید باشگاه عمومی (گفت‌وگوی همهٔ کاربران).
+
+    بار اول آخرین پیام‌ها برمی‌گردند؛ بعد از آن با `after=<id>` فقط
+    پیام‌های تازه‌تر از آخرین پیامِ دیده‌شده فرستاده می‌شوند تا پولینگ سبک بماند.
+    """
+    if not current_user_id():
+        return jsonify(error="برای دیدن باشگاه عمومی وارد حسابت شو."), 401
+
+    user_id = current_user_id()
+    try:
+        after = int(request.args.get("after") or 0)
+    except (TypeError, ValueError):
+        after = 0
+
+    try:
+        with db_cursor(dictionary=True) as (_db, cur):
+            if after:
+                cur.execute(
+                    """SELECT m.id, m.user_id, m.message, m.created_at, u.name AS user_name
+                       FROM community_messages m
+                       JOIN users u ON u.id = m.user_id
+                       WHERE m.id > %s
+                       ORDER BY m.id ASC
+                       LIMIT %s""",
+                    (after, COMMUNITY_FEED_MAX),
+                )
+                rows = cur.fetchall()
+            else:
+                # آخرین N پیام، بعد مرتب‌شده از قدیم به جدید (برای نمایش).
+                cur.execute(
+                    """SELECT * FROM (
+                           SELECT m.id, m.user_id, m.message, m.created_at, u.name AS user_name
+                           FROM community_messages m
+                           JOIN users u ON u.id = m.user_id
+                           ORDER BY m.id DESC
+                           LIMIT %s
+                       ) AS recent
+                       ORDER BY recent.id ASC""",
+                    (COMMUNITY_FEED_LIMIT,),
+                )
+                rows = cur.fetchall()
+
+            cur.execute("SELECT COUNT(*) FROM community_messages")
+            total_row = cur.fetchone()
+            total = int(total_row[0]) if total_row else 0
+    except MySQLError:
+        app.logger.exception("Community feed load failed")
+        return json_error("دریافت باشگاه عمومی انجام نشد.", 503)
+
+    return jsonify(
+        messages=[community_message_to_dict(row, user_id) for row in rows],
+        total=total,
+        lastId=rows[-1]["id"] if rows else after,
+    )
+
+
+@app.route("/api/community/messages", methods=["POST"])
+def post_community_message():
+    """ارسال پیام در باشگاه عمومی."""
+    if not current_user_id():
+        return jsonify(error="برای نوشتن در باشگاه عمومی وارد حسابت شو."), 401
+    if rate_limited(request_bucket("lounge", str(current_user_id())), 20, 300):
+        return json_error("در باشگاه عمومی پشت سر هم پیام می‌فرستی؛ چند دقیقه صبر کن.", 429)
+
+    data = request.get_json(silent=True) or {}
+    text = (data.get("message") or "").strip()
+    if not text:
+        return json_error("متن پیام خالی است.")
+    if len(text) > COMMUNITY_MESSAGE_MAX:
+        return json_error(f"پیام باید حداکثر {COMMUNITY_MESSAGE_MAX} نویسه باشد.")
+
+    user_id = current_user_id()
+    try:
+        with db_cursor(dictionary=True) as (db, cur):
+            cur.execute(
+                "INSERT INTO community_messages (user_id, message) VALUES (%s, %s)",
+                (user_id, text),
+            )
+            message_id = cur.lastrowid
+            cur.execute(
+                """SELECT m.id, m.user_id, m.message, m.created_at, u.name AS user_name
+                   FROM community_messages m
+                   JOIN users u ON u.id = m.user_id
+                   WHERE m.id = %s""",
+                (message_id,),
+            )
+            row = cur.fetchone()
+            db.commit()
+    except MySQLError:
+        app.logger.exception("Community message post failed")
+        return json_error("ارسال پیام انجام نشد.", 503)
+
+    return jsonify(success=True, message=community_message_to_dict(row, user_id))
+
+
+@app.route("/api/community/messages/<int:message_id>", methods=["DELETE"])
+def delete_community_message(message_id):
+    """حذف پیام باشگاه عمومی؛ نویسندهٔ پیام یا مدیر."""
+    if not current_user_id():
+        return jsonify(error="ابتدا وارد حساب کاربری‌ات شو."), 401
+
+    user_id = current_user_id()
+    try:
+        with db_cursor(dictionary=True) as (db, cur):
+            cur.execute("SELECT id, user_id FROM community_messages WHERE id=%s", (message_id,))
+            row = cur.fetchone()
+            if not row:
+                return jsonify(error="این پیام پیدا نشد."), 404
+            if row["user_id"] != user_id and not session.get("is_admin"):
+                return jsonify(error="فقط نویسندهٔ پیام یا مدیر می‌تواند آن را حذف کند."), 403
+            cur.execute("DELETE FROM community_messages WHERE id=%s", (message_id,))
+            db.commit()
+    except MySQLError:
+        app.logger.exception("Community message delete failed")
+        return json_error("حذف پیام انجام نشد.", 503)
+
+    return jsonify(success=True, id=message_id)
 
 
 @app.route("/api/books/<int:book_id>/requests", methods=["POST"])
@@ -2679,6 +3202,8 @@ def admin_update_request(request_id):
 
             params.append(request_id)
             cur.execute(f"UPDATE book_requests SET status=%s{extra} WHERE id=%s", params)
+            if new_status in {"returned", "completed"}:
+                clear_lending_chat(cur, request_id)
             db.commit()
     except MySQLError:
         app.logger.exception("Admin request update failed")
@@ -2693,6 +3218,8 @@ def admin_delete_request(request_id):
     try:
         with db_cursor() as (db, cur):
             cur.execute("DELETE FROM book_requests WHERE id=%s", (request_id,))
+            # ردیف درخواست حذف میشود؛ پیامهای چتِ پیوستهٔ آن هم پاک میشود.
+            cur.execute("DELETE FROM lending_chats WHERE request_id=%s", (request_id,))
             db.commit()
     except MySQLError:
         app.logger.exception("Admin request delete failed")
