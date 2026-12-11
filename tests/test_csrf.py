@@ -15,6 +15,9 @@ app.config.update(TESTING=True)
 
 class CsrfTests(unittest.TestCase):
     def setUp(self):
+        limiter = patch.object(application, "rate_limited", return_value=False)
+        limiter.start()
+        self.addCleanup(limiter.stop)
         self.client = app.test_client()
 
     def token(self, client=None):

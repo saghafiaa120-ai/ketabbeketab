@@ -14,12 +14,12 @@
 """
 
 import os
+import hashlib
+import json
 import re
 import uuid
 import secrets
 import time
-from collections import defaultdict, deque
-from threading import Lock
 from html import escape
 from contextlib import contextmanager
 from functools import wraps
@@ -118,8 +118,6 @@ PROTECTED_PAGES = {"panel.html", "admin.html"}
 SAMPLE_BOOK_PAGE_RE = re.compile(r"^book\d+\.html$")
 GENERATED_BOOK_PAGE_RE = re.compile(r"^book_\d+\.html$")
 AMOUNT_MAX = 1_000_000_000
-RATE_LIMIT_STORE = defaultdict(deque)
-RATE_LIMIT_LOCK = Lock()
 
 app = Flask(__name__, static_folder=STATIC_DIR, static_url_path="/static", template_folder=TEMPLATES_DIR)
 configured_secret = os.getenv("SECRET_KEY")
@@ -130,7 +128,6 @@ configured_secret = os.getenv("SECRET_KEY")
 if not configured_secret:
     session_secret_source = os.getenv("DATABASE_URL") or os.getenv("DB_URL")
     if session_secret_source:
-        import hashlib
         configured_secret = hashlib.sha256(
             ("ketabbeketab-session-v1:" + session_secret_source).encode("utf-8")
         ).hexdigest()
@@ -451,6 +448,16 @@ CREATE TABLE IF NOT EXISTS books (
 """
 
 
+RATE_LIMIT_BUCKETS_TABLE_SQL = """
+CREATE TABLE IF NOT EXISTS rate_limit_buckets (
+    bucket_hash CHAR(64) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY,
+    events TEXT NOT NULL,
+    expires_at DOUBLE NOT NULL,
+    INDEX idx_rate_limit_expiry (expires_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+"""
+
+
 CONTACT_MESSAGES_TABLE_SQL = """
 CREATE TABLE IF NOT EXISTS contact_messages (
     id INT AUTO_INCREMENT PRIMARY KEY,
@@ -494,6 +501,7 @@ def ensure_schema():
             cur.execute(LENDING_CHATS_TABLE_SQL)
             cur.execute(COMMUNITY_MESSAGES_TABLE_SQL)
             cur.execute(CONTACT_MESSAGES_TABLE_SQL)
+            cur.execute(RATE_LIMIT_BUCKETS_TABLE_SQL)
             db.commit()
     except MySQLError:
         app.logger.warning("Could not ensure database schema", exc_info=True)
@@ -567,20 +575,42 @@ def json_error(message, status=400):
 
 
 def rate_limited(bucket, limit, window_seconds=300):
-    """محدودکننده‌ی سبک برای جلوگیری از سوءاستفاده از endpointهای حساس."""
-    now = time.monotonic()
-    with RATE_LIMIT_LOCK:
-        # جلوگیری از رشد بی‌نهایت دیکشنری وقتی درخواست‌ها از IPهای زیادی می‌آیند.
-        if len(RATE_LIMIT_STORE) > 2048:
-            for key in [k for k, v in RATE_LIMIT_STORE.items() if not v or now - v[-1] > 3600]:
-                RATE_LIMIT_STORE.pop(key, None)
-        events = RATE_LIMIT_STORE[bucket]
-        while events and now - events[0] > window_seconds:
-            events.popleft()
-        if len(events) >= limit:
-            return True
-        events.append(now)
-    return False
+    """Sliding window shared by every worker using the same MySQL database.
+
+    Locking one row per bucket makes the check and insertion atomic. Database
+    time is used so application instances do not need synchronized clocks.
+    Database errors propagate as 503 instead of silently disabling the limit.
+    """
+    bucket_hash = hashlib.sha256(bucket.encode("utf-8")).hexdigest()
+    with db_cursor() as (db, cur):
+        cur.execute(
+            "INSERT INTO rate_limit_buckets (bucket_hash, events, expires_at) "
+            "VALUES (%s, '[]', 0) ON DUPLICATE KEY UPDATE bucket_hash=bucket_hash",
+            (bucket_hash,),
+        )
+        cur.execute("SELECT events FROM rate_limit_buckets WHERE bucket_hash=%s FOR UPDATE", (bucket_hash,))
+        events = json.loads(cur.fetchone()[0])
+        cur.execute("SELECT UNIX_TIMESTAMP(CURRENT_TIMESTAMP(6))")
+        now = float(cur.fetchone()[0])
+        events = [event for event in events if now - event < window_seconds]
+        limited = len(events) >= limit
+        if not limited:
+            events.append(now)
+        expires_at = (events[-1] + window_seconds) if events else now
+        cur.execute("UPDATE rate_limit_buckets SET events=%s, expires_at=%s WHERE bucket_hash=%s",
+                    (json.dumps(events), expires_at, bucket_hash))
+        db.commit()
+
+    # Amortized bounded cleanup keeps inactive keys from accumulating. Cleanup
+    # failure must not change the result of the already committed limit check.
+    if secrets.randbelow(100) == 0:
+        try:
+            with db_cursor() as (cleanup_db, cleanup_cur):
+                cleanup_cur.execute("DELETE FROM rate_limit_buckets WHERE expires_at <= UNIX_TIMESTAMP(CURRENT_TIMESTAMP(6)) LIMIT 100")
+                cleanup_db.commit()
+        except MySQLError:
+            app.logger.warning("Rate limit cleanup failed", exc_info=True)
+    return limited
 
 
 def request_bucket(prefix, value=""):

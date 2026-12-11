@@ -158,3 +158,13 @@ CREATE TABLE IF NOT EXISTS contact_messages (
     INDEX idx_contact_created (created_at)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
 ;
+
+-- محدودیت مشترک درخواست‌ها بین پردازش‌ها
+
+CREATE TABLE IF NOT EXISTS rate_limit_buckets (
+    bucket_hash CHAR(64) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY,
+    events TEXT NOT NULL,
+    expires_at DOUBLE NOT NULL,
+    INDEX idx_rate_limit_expiry (expires_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+;
