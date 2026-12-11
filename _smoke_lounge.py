@@ -18,8 +18,19 @@ def check(label, condition, extra=""):
         print(f"FAIL  {label} {extra}")
 
 
+class CsrfSession(requests.Session):
+    def request(self, method, url, **kwargs):
+        if method.upper() not in {"GET", "HEAD", "OPTIONS", "TRACE"}:
+            token_response = super().request("GET", f"{BASE}/api/csrf")
+            token_response.raise_for_status()
+            headers = dict(kwargs.pop("headers", {}) or {})
+            headers["X-CSRF-Token"] = token_response.json()["token"]
+            kwargs["headers"] = headers
+        return super().request(method, url, **kwargs)
+
+
 def register(name):
-    s = requests.Session()
+    s = CsrfSession()
     email = f"user{uuid.uuid4().hex[:8]}@test.local"
     r = s.post(f"{BASE}/api/register", json={"name": name, "email": email, "password": "password12345"})
     assert r.status_code == 200, r.text
@@ -27,7 +38,7 @@ def register(name):
 
 
 # 1) مهمان
-guest = requests.Session()
+guest = CsrfSession()
 r = guest.get(f"{BASE}/api/community/messages")
 check("guest cannot read lounge", r.status_code == 401, r.status_code)
 r = guest.post(f"{BASE}/api/community/messages", json={"message": "سلام"})

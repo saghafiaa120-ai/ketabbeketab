@@ -154,11 +154,42 @@ app.config.update(
 app.secret_key = app.config["SECRET_KEY"]
 
 
+@app.before_request
+def protect_against_csrf():
+    """همهٔ درخواست‌های تغییردهنده باید توکن متعلق به نشست فعلی را داشته باشند."""
+    if request.method in {"GET", "HEAD", "OPTIONS", "TRACE"}:
+        return None
+    expected = session.get("csrf_token")
+    supplied = request.headers.get("X-CSRF-Token", "")
+    if (not isinstance(expected, str) or not re.fullmatch(r"[0-9a-f]{64}", supplied)
+            or not secrets.compare_digest(expected, supplied)):
+        return jsonify(error="درخواست امنیتی معتبر نیست؛ صفحه را تازه‌سازی و دوباره تلاش کن."), 403
+    return None
+
+
+@app.route("/api/csrf")
+def csrf_token():
+    token = session.get("csrf_token")
+    if not token:
+        token = secrets.token_hex(32)
+        session["csrf_token"] = token
+    response = jsonify(token=token)
+    response.headers["Cache-Control"] = "no-store"
+    return response
+
+
 @app.after_request
 def add_security_headers(response):
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
     response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+    # شامل صفحات کتابی که قبلاً روی دیسک ساخته شده‌اند نیز می‌شود.
+    if response.mimetype == "text/html" and not response.direct_passthrough:
+        html = response.get_data(as_text=True)
+        if "</head>" in html:
+            html = html.replace("</head>", '<script src="/static/js/csrf.js"></script>\n</head>', 1)
+            response.set_data(html)
     return response
 
 def create_database_if_missing():

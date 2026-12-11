@@ -65,7 +65,8 @@
 
 ### امنیت و پایداری
 - اعتبارسنجی سمت سرور برای همه‌ی ورودی‌ها (طول، نوع، مبلغ صحیح مثبت)
-- محدودیت تعداد تلاش برای ثبت‌نام، ورود و آپلود (rate limit سبک در حافظه)
+- محافظت CSRF برای درخواست‌های تغییردهنده با توکن وابسته به نشست
+- محدودیت تعداد تلاش برای ثبت‌نام، ورود و آپلود (rate limit سبک در حافظه، جداگانه در هر worker)
 - بررسی محتوای واقعی تصویر جلد با `Pillow` (نه فقط پسوند فایل)
 - هدرهای امنیتی پایه: `X-Content-Type-Options`، `X-Frame-Options`، `Referrer-Policy`
 - مسیرهای صفحه فقط از یک فهرست سفید سرو می‌شوند؛ فایل‌های کد/اسکیمای/محیط از بیرون قابل دانلود نیستند
@@ -225,6 +226,7 @@ git diff --cached | grep -iE "password|secret|token|@gmail" || echo "چیز حس
 | متد | مسیر | دسترسی | کار |
 | --- | --- | --- | --- |
 | `GET` | `/api/health` | عمومی | وضعیت برنامه و اتصال دیتابیس |
+| `GET` | `/api/csrf` | عمومی | دریافت توکن CSRF برای نشست فعلی |
 | `POST` | `/api/contact` | عمومی | ثبت پیام تماس |
 | `GET` | `/api/admin/contact-messages` | مدیر | مشاهدهٔ ۲۰۰ پیام اخیر تماس |
 | `POST` | `/api/register` | عمومی | ساخت حساب و ورود بلافاصله |
@@ -251,20 +253,23 @@ git diff --cached | grep -iE "password|secret|token|@gmail" || echo "چیز حس
 
 > جدول `book_requests` در نصب‌های قدیمی هنگام اجرای برنامه خودکار ساخته می‌شود؛ اجرای دوباره‌ی `schema.sql` لازم نیست.
 
-نمونه‌ی ثبت‌نام:
+برای همه‌ی درخواست‌های تغییردهنده (مانند `POST` و `DELETE`) ابتدا `GET /api/csrf` را با همان نشست فراخوانی کن و مقدار `token` را در هدر `X-CSRF-Token` بفرست. صفحه‌های سایت این کار را خودکار انجام می‌دهند. با خروج یا ورود، نشست عوض می‌شود و باید توکن جدید دریافت شود.
+
+نمونه‌ی ثبت‌نام با `curl` و `python` در Linux / macOS:
 
 ```bash
-curl -X POST http://127.0.0.1:5000/api/register \
-  -H "Content-Type: application/json" \
+csrf=$(curl -s -c cookies.txt http://127.0.0.1:5000/api/csrf | python -c 'import json,sys; print(json.load(sys.stdin)["token"])')
+curl -b cookies.txt -c cookies.txt -X POST http://127.0.0.1:5000/api/register \
+  -H "Content-Type: application/json" -H "X-CSRF-Token: $csrf" \
   -d '{"name":"سارا احمدی","email":"sara@example.com","phone":"09123456789","password":"Secret123"}'
 ```
 
-نمونه‌ی ورود:
+پس از ثبت‌نام یا ورود، برای درخواست بعدی ابتدا توکن تازه‌ای با کوکی نشست جدید دریافت کن. فایل `cookies.txt` را محرمانه نگه دار و پس از استفاده حذف کن.
+
+برای اجرای آزمون‌های CSRF بدون دیتابیس:
 
 ```bash
-curl -X POST http://127.0.0.1:5000/api/login \
-  -H "Content-Type: application/json" \
-  -d '{"email":"sara@example.com","password":"Secret123"}'
+python -m unittest discover -s tests -p "test_csrf.py"
 ```
 
 ---
