@@ -127,7 +127,8 @@
                     </div>
 
                     <form class="contact-form" id="contact-form" novalidate>
-                        <div class="form-success" id="form-success">
+                        <p id="form-error" role="alert" hidden></p>
+                        <div class="form-success" id="form-success" role="status">
                             <svg width="20" height="20" viewBox="0 0 24 24" fill="none"><path d="M20 6L9 17l-5-5" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
                             <span>پیامت با موفقیت ارسال شد. به‌زودی پاسخت را می‌دهیم.</span>
                         </div>
@@ -135,25 +136,25 @@
                         <div class="form-row">
                             <div class="field" id="field-name">
                                 <label for="name">نام و نام‌خانوادگی</label>
-                                <input type="text" id="name" name="name" placeholder="مثلاً محمدحسین رضایی">
+                                <input type="text" id="name" name="name" maxlength="100" placeholder="مثلاً محمدحسین رضایی">
                                 <span class="error-msg">لطفاً نامت را وارد کن.</span>
                             </div>
                             <div class="field" id="field-email">
                                 <label for="email">ایمیل</label>
-                                <input type="email" id="email" name="email" placeholder="you@example.com">
+                                <input type="email" id="email" name="email" maxlength="255" placeholder="you@example.com">
                                 <span class="error-msg">لطفاً یک ایمیل معتبر وارد کن.</span>
                             </div>
                         </div>
 
                         <div class="field" id="field-subject">
                             <label for="subject">موضوع</label>
-                            <input type="text" id="subject" name="subject" placeholder="موضوع پیام">
+                            <input type="text" id="subject" name="subject" maxlength="200" placeholder="موضوع پیام">
                             <span class="error-msg">لطفاً موضوع پیام را وارد کن.</span>
                         </div>
 
                         <div class="field" id="field-message">
                             <label for="message">پیام</label>
-                            <textarea id="message" name="message" placeholder="پیامت را اینجا بنویس..."></textarea>
+                            <textarea id="message" name="message" maxlength="5000" placeholder="پیامت را اینجا بنویس..."></textarea>
                             <span class="error-msg">لطفاً پیامت را بنویس (حداقل ۱۰ نویسه).</span>
                         </div>
 

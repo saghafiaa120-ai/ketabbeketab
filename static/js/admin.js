@@ -91,6 +91,7 @@
             item.classList.toggle('active', active);
             item.setAttribute('aria-current', active ? 'page' : 'false');
         });
+        if (name === 'contact') loadContactMessages();
         if (location.hash !== '#' + name) history.replaceState(null, '', '#' + name);
     }
 
@@ -100,9 +101,34 @@
     });
 
     const initialTab = (location.hash || '').replace('#', '');
-    if (['overview', 'users', 'books', 'reviews', 'requests'].includes(initialTab)) {
+    if (['overview', 'users', 'books', 'reviews', 'requests', 'contact'].includes(initialTab)) {
         showTab(initialTab);
     }
+
+    async function loadContactMessages() {
+        const list = el('contact-messages');
+        list.textContent = 'در حال بارگذاری…';
+        try {
+            const result = await api('/api/admin/contact-messages');
+            if (!result.ok) throw new Error(result.data.error || 'دریافت پیام‌ها انجام نشد.');
+            list.replaceChildren();
+            if (!result.data.length) { list.textContent = 'هنوز پیامی ثبت نشده است.'; return; }
+            result.data.forEach((item) => {
+                const card = document.createElement('article');
+                card.className = 'panel-card';
+                const title = document.createElement('strong');
+                title.textContent = item.subject;
+                const meta = document.createElement('p');
+                meta.textContent = `${item.name} — ${item.email} — ${faDateTime(item.created_at)}`;
+                const message = document.createElement('p');
+                message.style.whiteSpace = 'pre-wrap';
+                message.textContent = item.message;
+                card.append(title, meta, message);
+                list.appendChild(card);
+            });
+        } catch (error) { list.textContent = error.message || 'اتصال به سرور برقرار نشد.'; }
+    }
+    el('contact-refresh').addEventListener('click', loadContactMessages);
 
     /* ---------- منوی موبایل و انیمیشن ---------- */
     document.querySelector('.menu-btn')?.addEventListener('click', () => {

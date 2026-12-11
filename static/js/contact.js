@@ -44,7 +44,7 @@
             revealEls.forEach(el => el.classList.add('visible'));
         }
 
-        /* ---------- Contact Form (فقط اعتبارسنجی و نمایش وضعیت در سمت کاربر) ---------- */
+        /* ---------- Contact Form ---------- */
         const contactForm = document.getElementById('contact-form');
         const formSuccess = document.getElementById('form-success');
 
@@ -58,7 +58,10 @@
             return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value);
         }
 
-        contactForm?.addEventListener('submit', (event) => {
+        contactForm?.addEventListener('submit', async (event) => {
+            const errorBox = document.getElementById('form-error');
+            errorBox.hidden = true;
+            formSuccess.classList.remove('visible');
             event.preventDefault();
 
             const name = document.getElementById('name').value.trim();
@@ -83,10 +86,25 @@
                 return;
             }
 
-            // این پلتفرم بک‌اند ندارد؛ اینجا فقط وضعیت موفقیت به‌صورت بصری نمایش داده می‌شود.
-            formSuccess.classList.add('visible');
-            contactForm.reset();
-            ['field-name', 'field-email', 'field-subject', 'field-message'].forEach(id => {
-                document.getElementById(id).classList.remove('success', 'error');
-            });
+            const button = contactForm.querySelector('button[type="submit"]');
+            button.disabled = true;
+            try {
+                const response = await fetch('/api/contact', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ name, email, subject, message }),
+                });
+                const data = await response.json();
+                if (!response.ok) throw new Error(data.error || 'ثبت پیام انجام نشد.');
+                formSuccess.classList.add('visible');
+                contactForm.reset();
+                ['field-name', 'field-email', 'field-subject', 'field-message'].forEach(id => {
+                    document.getElementById(id).classList.remove('success', 'error');
+                });
+            } catch (error) {
+                errorBox.textContent = error.message || 'اتصال به سرور برقرار نشد.';
+                errorBox.hidden = false;
+            } finally {
+                button.disabled = false;
+            }
         });

@@ -420,6 +420,19 @@ CREATE TABLE IF NOT EXISTS books (
 """
 
 
+CONTACT_MESSAGES_TABLE_SQL = """
+CREATE TABLE IF NOT EXISTS contact_messages (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    name VARCHAR(100) NOT NULL,
+    email VARCHAR(255) NOT NULL,
+    subject VARCHAR(200) NOT NULL,
+    message TEXT NOT NULL,
+    created_at TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    INDEX idx_contact_created (created_at)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci
+"""
+
+
 def ensure_base_schema():
     """جدول‌های اصلی را در اولین اجرا می‌سازد؛ خود دیتابیس باید قبلاً در هاست ساخته شده باشد."""
     try:
@@ -449,6 +462,7 @@ def ensure_schema():
             cur.execute(REVIEWS_TABLE_SQL)
             cur.execute(LENDING_CHATS_TABLE_SQL)
             cur.execute(COMMUNITY_MESSAGES_TABLE_SQL)
+            cur.execute(CONTACT_MESSAGES_TABLE_SQL)
             db.commit()
     except MySQLError:
         app.logger.warning("Could not ensure database schema", exc_info=True)
@@ -978,6 +992,28 @@ def serve_static_file(filename):
 
 
 # ---------- احراز هویت ----------
+@app.route("/api/contact", methods=["POST"])
+def submit_contact():
+    if rate_limited(request_bucket("contact"), 5, 3600):
+        return json_error("تعداد پیام‌ها زیاد است؛ کمی بعد دوباره تلاش کن.", 429)
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or any(not isinstance(data.get(k), str) for k in ("name", "email", "subject", "message")):
+        return json_error("اطلاعات پیام معتبر نیست.")
+    name, email, subject, message = (data[k].strip() for k in ("name", "email", "subject", "message"))
+    if not (2 <= len(name) <= 100 and 2 <= len(subject) <= 200 and 10 <= len(message) <= 5000
+            and len(email) <= 255 and re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", email)):
+        return json_error("نام، ایمیل، موضوع یا متن پیام معتبر نیست.")
+    try:
+        with db_cursor() as (db, cur):
+            cur.execute("INSERT INTO contact_messages (name, email, subject, message) VALUES (%s, %s, %s, %s)",
+                        (name, email, subject, message))
+            db.commit()
+    except MySQLError:
+        app.logger.exception("Contact message save failed")
+        return json_error("ثبت پیام انجام نشد؛ دوباره تلاش کن.", 503)
+    return jsonify(success=True), 201
+
+
 @app.route("/api/register", methods=["POST"])
 def register():
     if rate_limited(request_bucket("register"), 5):
@@ -2164,7 +2200,7 @@ def create_request(book_id):
         cur = db.cursor(dictionary=True, buffered=True)
         try:
             cur.execute(
-                "SELECT id, user_id, title, share_type, deposit_amount, sale_price FROM books WHERE id=%s",
+                "SELECT id, user_id, title, share_type, deposit_amount, sale_price FROM books WHERE id=%s FOR UPDATE",
                 (book_id,),
             )
             book = cur.fetchone()
@@ -2173,8 +2209,12 @@ def create_request(book_id):
             if book["user_id"] == current_user_id():
                 return json_error("این کتاب خودت است؛ نمی‌توانی برای آن درخواست بدهی.")
 
+            cur.execute("SELECT id FROM book_requests WHERE book_id=%s AND status IN ('accepted','coordinating','delivered','on_loan','completed') FOR UPDATE", (book_id,))
+            if cur.fetchone():
+                return json_error("این کتاب در حال حاضر در دسترس نیست.", 409)
+
             cur.execute(
-                "SELECT id FROM book_requests WHERE book_id=%s AND requester_id=%s AND status='pending'",
+                "SELECT id FROM book_requests WHERE book_id=%s AND requester_id=%s AND status='pending' FOR UPDATE",
                 (book_id, current_user_id()),
             )
             if cur.fetchone():
@@ -2231,10 +2271,16 @@ def update_request_status(request_id):
     try:
         cur = db.cursor(dictionary=True, buffered=True)
         try:
+            cur.execute("SELECT book_id FROM book_requests WHERE id=%s", (request_id,))
+            identity = cur.fetchone()
+            if not identity:
+                return jsonify(error="درخواست پیدا نشد."), 404
+            cur.execute("SELECT id FROM books WHERE id=%s FOR UPDATE", (identity["book_id"],))
+            cur.fetchone()
             cur.execute(
                 """SELECT r.*, b.title AS book_title, b.duration AS book_duration
                    FROM book_requests r JOIN books b ON b.id = r.book_id
-                   WHERE r.id=%s""",
+                   WHERE r.id=%s FOR UPDATE""",
                 (request_id,),
             )
             row = cur.fetchone()
@@ -2266,6 +2312,11 @@ def update_request_status(request_id):
             if new_status == "completed" and row["share_type"] != "sale":
                 return json_error("این درخواست امانت است و با «بازگشت کتاب» بسته می‌شود.")
 
+            if new_status == "accepted":
+                cur.execute("SELECT id FROM book_requests WHERE book_id=%s AND id<>%s AND status IN ('accepted','coordinating','delivered','on_loan','completed') FOR UPDATE", (row["book_id"], request_id))
+                if cur.fetchone():
+                    return json_error("این کتاب در حال حاضر در دسترس نیست.", 409)
+
             extra_sql = ""
             params = [new_status]
 
@@ -2290,7 +2341,7 @@ def update_request_status(request_id):
             if new_status == "accepted":
                 cur.execute(
                     """SELECT id, requester_id FROM book_requests
-                       WHERE book_id=%s AND status='pending' AND id<>%s""",
+                       WHERE book_id=%s AND status='pending' AND id<>%s FOR UPDATE""",
                     (row["book_id"], request_id),
                 )
                 others = cur.fetchall()
@@ -2725,6 +2776,19 @@ def ensure_admin_account():
 
 def iso(value):
     return value.isoformat() if value else None
+
+
+@app.route("/api/admin/contact-messages")
+@admin_required
+def admin_contact_messages():
+    try:
+        with db_cursor(dictionary=True) as (_, cur):
+            cur.execute("SELECT id, name, email, subject, message, created_at FROM contact_messages ORDER BY id DESC LIMIT 200")
+            rows = cur.fetchall()
+    except MySQLError:
+        app.logger.exception("Contact messages load failed")
+        return json_error("دریافت پیام‌ها انجام نشد.", 503)
+    return jsonify([{**row, "created_at": iso(row["created_at"])} for row in rows])
 
 
 @app.route("/api/admin/overview")
@@ -3176,15 +3240,28 @@ def admin_update_request(request_id):
 
     try:
         with db_cursor(dictionary=True) as (db, cur):
+            cur.execute("SELECT book_id FROM book_requests WHERE id=%s", (request_id,))
+            identity = cur.fetchone()
+            if not identity:
+                return jsonify(error="درخواست پیدا نشد."), 404
+            cur.execute("SELECT id FROM books WHERE id=%s FOR UPDATE", (identity["book_id"],))
+            cur.fetchone()
             cur.execute(
                 """SELECT r.*, b.duration AS duration_days
                    FROM book_requests r JOIN books b ON b.id = r.book_id
-                   WHERE r.id=%s""",
+                   WHERE r.id=%s FOR UPDATE""",
                 (request_id,),
             )
             row = cur.fetchone()
             if not row:
                 return jsonify(error="درخواست پیدا نشد."), 404
+
+            if new_status in {"accepted", "coordinating", "delivered", "on_loan", "completed"}:
+                cur.execute("SELECT id FROM book_requests WHERE book_id=%s AND id<>%s AND status IN ('accepted','coordinating','delivered','on_loan','completed') FOR UPDATE", (row["book_id"], request_id))
+                if cur.fetchone():
+                    return json_error("این کتاب درخواست فعال دیگری دارد.", 409)
+            if new_status == "accepted":
+                cur.execute("UPDATE book_requests SET status='rejected' WHERE book_id=%s AND id<>%s AND status='pending'", (row["book_id"], request_id))
 
             extra = ""
             params = [new_status]

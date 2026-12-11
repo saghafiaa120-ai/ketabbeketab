@@ -95,6 +95,7 @@
                             درخواست‌ها
                             <span class="nav-badge" id="requests-badge">۰</span>
                         </button>
+                        <button type="button" class="panel-nav-item" data-tab="contact">پیام‌های تماس</button>
                     </nav>
 
                     <a class="panel-cta" href="{{ url_for('serve_static_file', filename='panel.html') }}">
@@ -107,6 +108,13 @@
 
                 <!-- ---------- MAIN ---------- -->
                 <section class="panel-main">
+
+                    <div class="panel-tab" id="tab-contact">
+                        <div class="panel-card">
+                            <div class="panel-card-head"><h2>پیام‌های تماس</h2><button type="button" class="text-btn" id="contact-refresh">به‌روزرسانی</button></div>
+                            <div class="admin-list" id="contact-messages"><p class="panel-empty">در حال بارگذاری…</p></div>
+                        </div>
+                    </div>
 
                     <!-- نمای کلی -->
                     <div class="panel-tab active" id="tab-overview">
