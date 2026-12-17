@@ -1,6 +1,6 @@
 <div align="center">
 
-# 📚 کتاب‌به‌کتاب
+# 📚 کتاب‌به‌کتاب | Ketab-be-Ketab
 
 **پلتفرمی برای امانت، فروش و اشتراک‌گذاری کتاب بین کتاب‌دوست‌ها**
 
@@ -8,6 +8,10 @@
 [![Flask](https://img.shields.io/badge/Flask-3.0-000000?logo=flask&logoColor=white)](https://flask.palletsprojects.com/)
 [![MySQL](https://img.shields.io/badge/Database-MySQL%20%2F%20MariaDB-4479A1?logo=mysql&logoColor=white)](https://www.mysql.com/)
 [![RTL](https://img.shields.io/badge/UI-Persian%20%2F%20RTL-1B6062)](#)
+
+Persian book-sharing, lending and marketplace web application.
+
+[امکانات](#-امکانات) · [راه‌اندازی](#-راهاندازی-محلی) · [English summary](#english-summary)
 
 </div>
 
